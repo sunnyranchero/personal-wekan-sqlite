@@ -2,11 +2,11 @@
 
 
 services:
-  # This is actually a translation layer that converts mongodb calls to sql calls 
+  # This is actually a translation layer that converts mongodb calls to sql calls
   ferretdb:
     # Wekan has their own version of ferretdb,
     # You can find the images here: https://github.com/wekan/FerretDB/releases
-    # then in the left pane, it will have the version. latest is a 
+    # then in the left pane, it will have the version. latest is a
     #  default flag, not something explicitly tagged.
     # image: ghcr.io/wekan/ferretdb:1.138
     # using the sqlite version instead.
@@ -132,7 +132,7 @@ services:
       # For example, if you want to have wekan on port 3001,
       # use 3001:8080 . Do not add any extra address etc here, that way it does not work.
       # remove port mapping if you use nginx reverse proxy, port 8080 is already exposed to wekan-tier network
-      - 80:8080
+      - 8085:8080 # 80:8080
     environment:
       # FerretDB v1 deployments are polling-only. Use the mongodb profile
       # for MongoDB replica-set/change-stream reactivity.
@@ -178,7 +178,7 @@ services:
       #       You can encode those characters for example at: https://www.urlencoder.org
       #- MAIL_URL=smtp://user:pass@mailserver.example.com:25/
       # - MAIL_URL=smtp://<mail_url>:25/?ignoreTLS=true&tls={rejectUnauthorized:false}
-      # - MAIL_FROM=Wekan Notifications <noreply.wekan@mydomain.com>      
+      # - MAIL_FROM=Wekan Notifications <noreply.wekan@mydomain.com>
       # If you disable Wekan API with false, Export Board does not work.
       - WITH_API=true
       #---------------------------------------------------------------
