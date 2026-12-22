@@ -1,0 +1,218 @@
+# Full documentation here: https://github.com/wekan/wekan/blob/main/docker-compose.yml
+
+
+services:
+  # This is actually a translation layer that converts mongodb calls to sql calls 
+  ferretdb:
+    # Wekan has their own version of ferretdb,
+    # You can find the images here: https://github.com/wekan/FerretDB/releases
+    # then in the left pane, it will have the version. latest is a 
+    #  default flag, not something explicitly tagged.
+    # image: ghcr.io/wekan/ferretdb:1.138
+    # using the sqlite version instead.
+    image: debian:bookworm-slim
+    container_name: wekan-ferretdb
+    restart: unless-stopped
+    environment:
+      DO_NOT_TRACK: "1"
+      FERRETDB_TELEMETRY: disable
+      # CVE-2026-98432: no MPTCP listener (Go's default since 1.24).
+      GODEBUG: multipathtcp=0
+      FERRETDB_RELEASE: ${FERRETDB_RELEASE:-latest/download}
+      FERRETDB_HANDLER: ${FERRETDB_HANDLER:-sqlite}
+      FERRETDB_BINARY: ${FERRETDB_BINARY:-ferretdb}
+      FERRETDB_STORAGE_SERVICE: ${FERRETDB_STORAGE_SERVICE:-}
+      FERRETDB_SQLITE_URL: ${FERRETDB_SQLITE_URL:-file:/data/files/db/}
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        BIN=/data/bin/ferretdb
+        RELEASE_FILE=/data/bin/ferretdb.release
+        if ! command -v curl >/dev/null 2>&1; then
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
+        fi
+        DOWNLOAD_RELEASE="$$FERRETDB_RELEASE"
+        REQUIRED_RELEASE="$$FERRETDB_RELEASE"
+        if [ "$$FERRETDB_RELEASE" = latest/download ]; then
+          LATEST_URL="$$(curl -fsSIL --retry 5 -o /dev/null -w '%{url_effective}' \
+            https://github.com/wekan/FerretDB/releases/latest)"
+          REQUIRED_RELEASE="$${LATEST_URL##*/}"
+          [ -n "$$REQUIRED_RELEASE" ]
+          DOWNLOAD_RELEASE="download/$$REQUIRED_RELEASE"
+        fi
+        # The marker holds the release and which binary was asked for, so changing
+        # FERRETDB_BINARY downloads again too.
+        REQUIRED_MARKER="$${REQUIRED_RELEASE} $${FERRETDB_BINARY}"
+        CACHED_RELEASE="$$(cat "$$RELEASE_FILE" 2>/dev/null || true)"
+        if [ ! -x "$$BIN" ] || [ "$$CACHED_RELEASE" != "$$REQUIRED_MARKER" ]; then
+          echo "Fetching newest FerretDB v1 $${REQUIRED_RELEASE} from the wekan/FerretDB release ..."
+          arch="$$(dpkg --print-architecture)"
+          case "$$arch" in ppc64el) arch=ppc64le ;; esac
+          mkdir -p /data/bin
+          # Download only this arch's binary (per-arch release assets, no ferretdb.zip):
+          # $$FERRETDB_BINARY-<arch> (ferretdb-sqlite-<arch>), or ferretdb-<arch> from
+          # a release that does not publish it.
+          ASSET=""
+          for name in "$${FERRETDB_BINARY}-$${arch}" "ferretdb-$${arch}"; do
+            if curl -fsSIL --retry 5 -o /dev/null \
+                "https://github.com/wekan/FerretDB/releases/$${DOWNLOAD_RELEASE}/$${name}"; then
+              ASSET="$$name"
+              break
+            fi
+          done
+          [ -n "$$ASSET" ]
+          echo "Using $$ASSET from wekan/FerretDB $${REQUIRED_RELEASE}"
+          curl -fSL --retry 5 -o "$$BIN.new" \
+            "https://github.com/wekan/FerretDB/releases/$${DOWNLOAD_RELEASE}/$${ASSET}"
+          curl -fSL --retry 5 -o "$$BIN.new.sha256sum" \
+            "https://github.com/wekan/FerretDB/releases/$${DOWNLOAD_RELEASE}/$${ASSET}.sha256sum"
+          EXPECTED="$$(awk '{print $$1; exit}' "$$BIN.new.sha256sum")"
+          ACTUAL="$$(sha256sum "$$BIN.new" | awk '{print $$1}')"
+          [ -n "$$EXPECTED" ] && [ "$$ACTUAL" = "$$EXPECTED" ]
+          chmod +x "$$BIN.new"
+          mv "$$BIN.new" "$$BIN"
+          rm "$$BIN.new.sha256sum"
+          printf '%s\n' "$$REQUIRED_MARKER" > "$$RELEASE_FILE"
+          chmod +x "$$BIN"
+        fi
+        mkdir -p /data/files/db
+        # --repl-set-name only makes FerretDB keep local.oplog.rs, which Admin Panel /
+        # Attachments / Continuous backup streams the database from (maintainer
+        # decision of 2026-10-03). WeKan itself still polls: no MONGO_OPLOG_URL.
+        case "$$FERRETDB_STORAGE_SERVICE" in
+          postgresql) : "$${FERRETDB_POSTGRESQL_URL:=$$BUNDLED_POSTGRES_URL}" ;;
+          yugabytedb) : "$${FERRETDB_POSTGRESQL_URL:=$$BUNDLED_YUGABYTE_URL}" ;;
+          mysql) : "$${FERRETDB_MYSQL_URL:=$$BUNDLED_MYSQL_URL}" ;;
+          percona) : "$${FERRETDB_MYSQL_URL:=$$BUNDLED_PERCONA_URL}" ;;
+          mariadb) : "$${FERRETDB_MYSQL_URL:=$$BUNDLED_MARIADB_URL}" ;;
+          tidb) : "$${FERRETDB_MYSQL_URL:=$$BUNDLED_TIDB_URL}" ;;
+          dolt) : "$${FERRETDB_MYSQL_URL:=$$BUNDLED_DOLT_URL}" ;;
+          sap-hana)
+            if [ "$$FERRETDB_HANDLER" = hana ]; then
+              : "$${FERRETDB_HANA_URL:=$$BUNDLED_HANA_URL}"
+            else
+              : "$${FERRETDB_HANA_SQL_URL:=$$BUNDLED_HANA_URL}"
+            fi ;;
+          firebird) : "$${FERRETDB_FIREBIRD_URL:=$$BUNDLED_FIREBIRD_URL}" ;;
+          oracle) : "$${FERRETDB_ORACLE_URL:=$$BUNDLED_ORACLE_URL}" ;;
+          sqlserver) : "$${FERRETDB_SQLSERVER_URL:=$$BUNDLED_SQLSERVER_URL}" ;;
+        esac
+        export FERRETDB_POSTGRESQL_URL FERRETDB_MYSQL_URL FERRETDB_HANA_URL FERRETDB_HANA_SQL_URL FERRETDB_ORACLE_URL FERRETDB_SQLSERVER_URL FERRETDB_FIREBIRD_URL
+        exec "$$BIN" \
+          --handler="$$FERRETDB_HANDLER" \
+          --listen-addr=0.0.0.0:27017 \
+          --repl-set-name=rs0 \
+          --telemetry=disable \
+          --log-level=error
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/27017' 2>/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+      start_period: 30s
+    volumes:
+      - ferretdb-data:/data
+    networks:
+      - wekan-tier
+    # Expose only on localhost by default; remove to keep it internal to the network.
+    ports:
+      - 127.0.0.1:27017:27017
+
+  wekan:
+    image: ghcr.io/wekan/wekan:latest
+    container_name: wekan-app
+    restart: unless-stopped
+    networks:
+      - wekan-tier
+    ports:
+      # Docker outsideport:insideport. Do not add anything extra here.
+      # For example, if you want to have wekan on port 3001,
+      # use 3001:8080 . Do not add any extra address etc here, that way it does not work.
+      # remove port mapping if you use nginx reverse proxy, port 8080 is already exposed to wekan-tier network
+      - 80:8080
+    environment:
+      # FerretDB v1 deployments are polling-only. Use the mongodb profile
+      # for MongoDB replica-set/change-stream reactivity.
+      - DEFAULT_METEOR_REACTIVITY_ORDER=polling
+      - METEOR_REACTIVITY_ORDER=${WEKAN_REACTIVITY:-polling}
+      # uws does not work at s390x. sockjs works.
+      # sockjs is the only transport WeKan ships: no bundle or image carries
+      # uWebSockets.js, and DDP_TRANSPORT=uws is coerced to sockjs at startup.
+      - DDP_TRANSPORT=sockjs
+      #-----------------------------------------------------------------
+      # ==== WRITEABLE PATH FOR FILE UPLOADS ====
+      - WRITABLE_PATH=/data
+      #-----------------------------------------------------------------
+      #-----------------------------------------------------------------
+      # ==== MONGO_URL — points to FerretDB (MongoDB-compatible) ====
+      # Bundled MongoDB: mongodb://wekandb:27017/wekan?replicaSet=rs0
+      # Bundled FerretDB 2: mongodb://ferretdb:PASSWORD@ferretdb2:27017/wekan?authMechanism=PLAIN
+      # directConnection: FerretDB answers as a one-member replica set whose
+      # member is its listen address 0.0.0.0, which is nowhere from this container.
+      - MONGO_URL=${WEKAN_MONGO_URL:-mongodb://ferretdb:27017/wekan?directConnection=true}
+      - MONGO_OPLOG_URL=${WEKAN_MONGO_OPLOG_URL:-}
+      #- MONGO_URL_FILE=/run/secrets/mongo_url
+      #---------------------------------------------------------------
+      # ==== ROOT_URL SETTING ====
+      # Change ROOT_URL to your real Wekan URL, for example:
+      # If you have Caddy/Nginx/Apache providing SSL
+      #  - https://example.com
+      #  - https://boards.example.com
+      # This can be problematic with avatars https://github.com/wekan/wekan/issues/1776
+      #  - https://example.com/wekan
+      # If without https, can be only wekan node, no need for Caddy/Nginx/Apache if you don't need them
+      #  - http://example.com
+      #  - http://boards.example.com
+      #  - http://192.168.1.100    <=== using at local LAN
+      - ROOT_URL=http://localhost  #   <=== using only at same laptop/desktop where Wekan is installed
+      #---------------------------------------------------------------
+      # ==== EMAIL SETTINGS ====
+      # In Admin Panel / People / Email, enable "Enable below email settings"
+      # to reveal additional email sending options below the checkbox.
+      #   see https://github.com/wekan/wekan/blob/main/docs/Email/Troubleshooting-Mail.md
+      #   For SSL in email, change smtp:// to smtps://
+      # NOTE: Special characters need to be url-encoded in MAIL_URL.
+      #       You can encode those characters for example at: https://www.urlencoder.org
+      #- MAIL_URL=smtp://user:pass@mailserver.example.com:25/
+      # - MAIL_URL=smtp://<mail_url>:25/?ignoreTLS=true&tls={rejectUnauthorized:false}
+      # - MAIL_FROM=Wekan Notifications <noreply.wekan@mydomain.com>      
+      # If you disable Wekan API with false, Export Board does not work.
+      - WITH_API=true
+      #---------------------------------------------------------------
+      # ==== CARD LOADING: all (default) or lazy ====
+      # 'all'  = load every card of a board into the browser (default).
+      # 'lazy' = each list loads only the cards currently visible
+      #          (infinite scroll) plus a live count, so boards with
+      #          thousands of cards use less memory/bandwidth.
+      # Also changeable at runtime in Admin Panel / Features.
+      - CARDS_LOADING=auto
+      #---------------------------------------------------------------
+      # ==== CARD OPENED, SEND WEBHOOK MESSAGE ====
+      # https://github.com/wekan/wekan/issues/2518
+      - CARD_OPENED_WEBHOOK_ENABLED=false
+      #---------------------------------------------------------------
+      - BIGEVENTS_PATTERN=NONE
+      # ==== BROWSER POLICY AND TRUSTED IFRAME URL ====
+      # Enable browser policy and allow one trusted URL that can have iframe that has Wekan embedded inside.
+      # Setting this to false is not recommended, it also disables all other browser policy protections
+      # and allows all iframing etc. See wekan/server/policy.js
+      - BROWSER_POLICY_ENABLED=true
+      # When browser policy is enabled, HTML code at this Trusted URL can have iframe that embeds Wekan inside.
+      #- TRUSTED_URL=https://intra.example.com
+      #-----------------------------------------------------------------
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - wekan-files:/data:rw
+
+volumes:
+  wekan-files:
+    driver: local
+  ferretdb-data:
+    driver: local
+
+networks:
+  wekan-tier:
+    driver: bridge
