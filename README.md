@@ -1,4 +1,4 @@
-# Personal Wekan sqlite repo
+# Personal Wekan Sqlite Repo
 
 I wanted to learn how to run a local docker compose version of the Wekan app, so I made one.
 This is not meant to be a professional level project. This was simply a personal learning project.
